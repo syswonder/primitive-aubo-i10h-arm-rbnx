@@ -5,17 +5,16 @@ build: bash scripts/build.sh
 start: bash scripts/start.sh
 
 package:
-  name: robonix.primitive.aubo.i_series.arm
-  version: 0.3.0
+  name: robonix.primitive.aubo.i10h.arm
+  version: 0.4.0
   description: >-
-    AUBO i-series arm (i5H, i10H) on an ARCS controller behind the standard
-    arm contracts: joint and TCP feedback, joint and TCP targets, and an
-    optional digital-output gripper. Includes an offline simulator transport.
+    AUBO i10H arm on an ARCS controller behind the standard arm contracts:
+    measured joint and TCP feedback, validated joint and TCP targets, and an
+    offline simulator transport.
   tags:
     - primitive
     - robonix
     - aubo
-    - i5h
     - i10h
     - arm
   maintainers:

@@ -28,8 +28,6 @@ READS = frozenset({
     "RobotState.getTcpPose",
     "MotionControl.getExecId",
     "MotionControl.getSpeedFraction",
-    "IoControl.getStandardDigitalOutputNum",
-    "IoControl.getStandardDigitalOutput",
     "RobotAlgorithm.forwardKinematics",
     "RobotAlgorithm.inverseKinematics",
 })
@@ -39,7 +37,6 @@ WRITES = frozenset({
     "MotionControl.moveLine",
     "MotionControl.stopJoint",
     "MotionControl.stopLine",
-    "IoControl.setStandardDigitalOutput",
 })
 
 # Interfaces reached from the RPC client rather than from a robot interface.

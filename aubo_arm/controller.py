@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Arm and gripper command logic, independent of ROS and of the backend.
+"""Arm command logic, independent of ROS and of the backend.
 
 One motion may be outstanding at a time. Completion is judged from measured
 feedback only: an empty controller motion queue, stationary joints and the
@@ -48,7 +48,6 @@ class Sample:
     mode: str
     safety: str
     exec_id: int
-    gripper_open: bool | None
     began: float
     ended: float
 
@@ -69,7 +68,7 @@ class Pending:
 
 
 class Arm:
-    """Validate, send and supervise commands for one AUBO robot."""
+    """Validate, send and supervise commands for one AUBO i10H robot."""
 
     def __init__(self, settings, reader, writer, clock=time.monotonic, sleep=time.sleep):
         """``reader`` serves feedback; ``writer`` also accepts allowlisted writes.
@@ -92,7 +91,7 @@ class Arm:
     # -- setup -------------------------------------------------------------
 
     def connect(self):
-        """Check identity, limits, TCP and gripper output without changing anything.
+        """Check identity, limits and TCP without changing anything.
 
         Raises ValueError or RpcError when the controller is not the configured
         robot. Logs the controller's kinematics parameters for reference.
@@ -115,10 +114,6 @@ class Arm:
         if expected is not None and max(abs(a - b) for a, b in zip(expected, self.tcp_offset)) > 1e-6:
             raise ValueError(f"controller TCP offset {self.tcp_offset} differs from "
                              f"expected_tcp_offset {expected}")
-        if s.gripper is not None:
-            count = r("IoControl.getStandardDigitalOutputNum")
-            if type(count) is not int or not 0 <= s.gripper.do_index < count:
-                raise ValueError(f"standard digital output {s.gripper.do_index} is unavailable")
         try:
             log.info("controller kinematics: %s", r("RobotConfig.getKinematicsParam", [True]))
         except Exception as exc:  # informational only
@@ -158,12 +153,6 @@ class Arm:
         mode = r("RobotState.getRobotModeType")
         safety = r("RobotState.getSafetyModeType")
         exec_id = r("MotionControl.getExecId")
-        gripper_open = None
-        if s.gripper is not None:
-            output = r("IoControl.getStandardDigitalOutput", [s.gripper.do_index])
-            if type(output) is not bool:
-                raise RpcError("controller returned a non-boolean digital output")
-            gripper_open = output == s.gripper.open_value
         ended = self.clock()
         if not isinstance(mode, str) or not isinstance(safety, str):
             raise RpcError("controller returned an invalid robot or safety mode")
@@ -171,7 +160,7 @@ class Arm:
             raise RpcError("controller returned an invalid execution id")
         if ended - began > s.max_sample_age_s:
             raise RpcError("feedback acquisition exceeded max_sample_age_s")
-        sample = Sample(positions, speeds, tcp, mode, safety, exec_id, gripper_open, began, ended)
+        sample = Sample(positions, speeds, tcp, mode, safety, exec_id, began, ended)
         with self.lock:
             if self.sample is None or sample.began >= self.sample.began:
                 self.sample = sample
@@ -415,12 +404,10 @@ class Arm:
                             [list(q), s.joint_accel_rad_s2, s.joint_speed_rad_s, 0.0, 0.0])
 
     def command_joints(self, names, positions, stamp_s=None):
-        """Handle a JointState command naming the six arm joints or the gripper.
+        """Handle a JointState command naming all six arm joints.
 
-        Arm targets must respect controller limits and ``max_joint_step_rad``
-        and keep the TCP inside the workspace along the whole motion. A
-        gripper position of at least 0.5 opens it; below 0.5 closes it. Mixed
-        commands are refused.
+        Targets must respect controller limits and ``max_joint_step_rad`` and
+        keep the TCP inside the workspace along the whole motion.
         """
         s = self.settings
         with self._command():
@@ -428,11 +415,8 @@ class Arm:
                 raise ValueError("command timestamp is stale or in the future")
             names = list(names)
             values = vector(positions, len(names), "positions") if names else ()
-            if s.gripper is not None and names == [s.gripper.joint_name]:
-                self._gripper(values[0] >= 0.5)
-                return
             if len(names) != 6 or set(names) != set(s.joint_names):
-                raise ValueError("name either all six arm joints or only the gripper joint")
+                raise ValueError("joint_command must name all six arm joints")
             mapping = dict(zip(names, values))
             target = tuple(mapping[n] for n in s.joint_names)
             sample = self._ready()
@@ -442,24 +426,6 @@ class Arm:
             self._check_joint_path(sample.positions, target)
             self._issue(Pending("joint", target, None, math.inf), "MotionControl.moveJoint",
                         [list(target), s.joint_accel_rad_s2, s.joint_speed_rad_s, 0.0, 0.0])
-
-    def _gripper(self, open_):
-        """Set the gripper output with the arm stationary (command lock held).
-
-        A failed write latches a fault. The output level is not proof of the
-        finger position: this gripper has no position sensor.
-        """
-        g = self.settings.gripper
-        self._ready()
-        value = g.open_value if open_ else not g.open_value
-        with self.lock:
-            try:
-                self.writer.command("IoControl.setStandardDigitalOutput", [g.do_index, value])
-            except Exception as exc:
-                self.fault = f"gripper output write failed: {exc}"
-                raise
-        self.last_result = f"gripper output set to {'open' if open_ else 'closed'}"
-        log.info(self.last_result)
 
     # -- stopping ----------------------------------------------------------
 

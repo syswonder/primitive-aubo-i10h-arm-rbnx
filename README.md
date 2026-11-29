@@ -1,29 +1,30 @@
-# primitive-aubo-i_series-arm-rbnx
+# primitive-aubo-i10h-arm-rbnx
 
-Robonix primitive for AUBO i-series arms on an ARCS controller, with an
-optional gripper on one standard digital output. It implements the standard
-arm contracts over ROS 2 topics; skills never see the AUBO SDK.
+Robonix primitive for AUBO i10H 6-DOF collaborative arms on an ARCS controller.
+It implements the standard arm contracts over ROS 2 topics; skills never see
+the AUBO SDK. End-effectors on separate buses (such as an RS-485 servo gripper)
+run as their own primitives next to this package.
 
-Checked controllers:
+Checked controller:
 
-| Model (`RobotConfig.getRobotType`) | Controller software | Checked | Gripper |
-|---|---|---|---|
-| `aubo_i5H_B0` | 0.32.3 | sim rehearsal; reads on the real controller | digital output 5 |
-| `aubo_i10H` (subtype `B0`) | 5.0.0-alpha.17 | every read this primitive makes, on the real controller | none on the controller |
+| Model (`RobotConfig.getRobotType`) | Controller software | Checked |
+|---|---|---|
+| `aubo_i10H` (subtype `B0`) | 5.0.0-alpha.17 | real-arm reads, calibration and fruit-picking runs |
 
 | Contract | Topic | Direction |
 |---|---|---|
-| `robonix/primitive/arm/joint_states` | `<prefix>/joint_states` | out: 6 joints, plus `gripper` when configured |
+| `robonix/primitive/arm/joint_states` | `<prefix>/joint_states` | out: 6 measured joints |
 | `robonix/primitive/arm/end_pose` | `<prefix>/end_pose` | out: TCP pose, base frame |
 | `robonix/primitive/arm/pos_command` | `<prefix>/pos_command` | in: TCP target (moveLine) |
-| `robonix/primitive/arm/joint_command` | `<prefix>/joint_command` | in: 6 joints, or `gripper` only |
+| `robonix/primitive/arm/joint_command` | `<prefix>/joint_command` | in: 6 joint targets |
 
 Command topics exist only with `motion_enabled: true`.
 
 ## Behaviour
 
-- INIT validates config only. ACTIVATE connects, checks the robot model, TCP
-  offset and gripper output, logs the controller's kinematics parameters, and
+- INIT validates config only (`expected_model` must be `aubo_i10H` or an
+  `aubo_i10H_*` variant). ACTIVATE connects, checks the robot model, joint
+  limits and TCP offset, logs the controller's kinematics parameters, and
   starts feedback at `poll_hz`.
 - A command runs only when the controller is Running/Normal with the required
   runtime state, the payload and collision level are at least
@@ -52,23 +53,20 @@ Command topics exist only with `motion_enabled: true`.
 - `sdk`: official `pyaubo_sdk` 0.26 over RPC 30004. Credentials come from the
   0600 file named by `AUBO_RPC_CREDENTIALS`; writes also need
   `AUBO_ENABLE_MOTION=1`.
-- `sim`: an in-process simulator (modified-DH kinematics, smooth timed
-  motion, instant stop, digital outputs) for offline rehearsal of the whole
-  Robonix chain. It has built-in kinematics for `aubo_i5H*` and `aubo_i10H*`;
-  other models need `sim.kinematics`. It models no dynamics, collisions or
-  gripper physics.
+- `sim`: an in-process simulator (modified-DH kinematics for `aubo_i10H`,
+  smooth timed motion, instant stop) for offline rehearsal of the whole Robonix
+  chain. It models no dynamics or collisions.
 
 See `config.spec` for every field.
 
-## Notes per controller
+## Notes
 
-- `required_runtime` defaults to `Running`. Both controllers above read
-  `RuntimeMachine` Stopped when idle, and with the default every write is
-  refused. The ARCS docs require the runtime only for blended motion, which
-  this primitive never sends; confirm on your controller that RPC motion runs
-  with the runtime Stopped before setting it to `""`.
+- `required_runtime` defaults to `""` because ARCS 5.0 `aubo_i10H` controllers
+  report `RuntimeMachine` Stopped when idle while still executing non-blended
+  RPC `moveLine` / `moveJoint` commands (`blend = 0`). Set `required_runtime:
+  Running` if your cell requires an active runtime state.
 - The primitive enforces the controller's joint limits, narrowed by
-  `joint_limits`. If a cell cannot reach part of that range (cabling,
+  `joint_limits`. If a cell cannot reach part of that range (wrist cabling,
   fixtures), set `joint_limits` and narrow `workspace` rather than relying on
   the controller to stop the arm.
 - A controller started with payload 0 can raise false collision stops with a

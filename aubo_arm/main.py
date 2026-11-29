@@ -93,7 +93,7 @@ def on_pos_command(msg):
 
 
 def publish(sample, clock):
-    """Publish one sample as JointState (arm joints + gripper) and TCP Pose."""
+    """Publish one sample as JointState (six arm joints) and TCP Pose."""
     from geometry_msgs.msg import Pose
     from sensor_msgs.msg import JointState
 
@@ -103,10 +103,6 @@ def publish(sample, clock):
     js.name = list(settings.joint_names)
     js.position = list(sample.positions)
     js.velocity = list(sample.speeds)
-    if settings.gripper is not None:
-        js.name.append(settings.gripper.joint_name)
-        js.position.append(1.0 if sample.gripper_open else 0.0)
-        js.velocity.append(0.0)
     publishers[JOINT_STATES].publish(js)
     pose = Pose()
     pose.position.x, pose.position.y, pose.position.z = sample.tcp[:3]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""Deployment configuration for the AUBO arm primitive (see ``config.spec``)."""
+"""Deployment configuration for the AUBO i10H arm primitive (see ``config.spec``)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from dataclasses import dataclass, fields
 import math
 
 from .kinematics import vector
-from .sim import model_kinematics
 
 # Upper bounds for a supervised demo cell. They are deliberately low; raise
 # them only after the cell has been validated at the current values.
@@ -18,36 +17,11 @@ MAX_JOINT_ACCEL_RAD_S2 = 2.0
 
 
 @dataclass(frozen=True)
-class Gripper:
-    """A gripper driven by one controller standard digital output."""
-
-    joint_name: str = "gripper"
-    do_index: int = 5
-    open_value: bool = True
-
-    @classmethod
-    def parse(cls, cfg):
-        """Build from a config mapping; reject unknown keys and wrong types."""
-        cfg = dict(cfg)
-        unknown = set(cfg) - {f.name for f in fields(cls)}
-        if unknown:
-            raise ValueError(f"unknown gripper config keys: {sorted(unknown)}")
-        gripper = cls(**cfg)
-        if not isinstance(gripper.joint_name, str) or not gripper.joint_name:
-            raise ValueError("gripper.joint_name must be a non-empty string")
-        if type(gripper.do_index) is not int or gripper.do_index < 0:
-            raise ValueError("gripper.do_index must be a non-negative integer")
-        if type(gripper.open_value) is not bool:
-            raise ValueError("gripper.open_value must be a boolean")
-        return gripper
-
-
-@dataclass(frozen=True)
 class Sim:
     """Offline controller stand-in; see ``sim.py``."""
 
     initial_joints: tuple
-    tcp_offset: tuple = (0.0, 0.0, 0.16, 0.0, 0.0, 0.0)
+    tcp_offset: tuple = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     kinematics: dict | None = None
 
     @classmethod
@@ -75,10 +49,10 @@ class Settings:
     """Validated primitive configuration. Unknown keys are errors, not ignored."""
 
     transport: str
-    expected_model: str
     joint_names: tuple
     workspace_min: tuple
     workspace_max: tuple
+    expected_model: str = "aubo_i10H"
     host: str = ""
     port: int = 30004
     robot: str = "rob1"
@@ -105,21 +79,20 @@ class Settings:
     max_joint_step_rad: float = 0.5
     line_check_points: int = 10
     max_line_joint_jump_rad: float = 0.35
-    required_runtime: str = "Running"
+    required_runtime: str = ""
     expected_tcp_offset: tuple | None = None
     joint_limits: tuple | None = None     # (min, max), narrowing the controller's limits
     min_payload_kg: float = 0.0
     min_collision_level: int = 0
-    gripper: Gripper | None = None
     sim: Sim | None = None
 
     @classmethod
     def parse(cls, cfg):
         """Validate a deployment ``config:`` mapping into Settings.
 
-        Nested ``workspace``, ``gripper`` and ``sim`` mappings are flattened or
-        parsed into their own types. Anything unknown, mistyped, non-finite or
-        above the demo speed caps raises ``ValueError``.
+        Nested ``workspace`` and ``sim`` mappings are flattened or parsed into
+        their own types. Anything unknown, mistyped, non-finite or above the
+        demo speed caps raises ``ValueError``.
         """
         cfg = dict(cfg or {})
         workspace = cfg.pop("workspace", None)
@@ -127,8 +100,6 @@ class Settings:
             raise ValueError("workspace must be a mapping with min and max")
         cfg["workspace_min"] = vector(workspace["min"], 3, "workspace.min")
         cfg["workspace_max"] = vector(workspace["max"], 3, "workspace.max")
-        if cfg.get("gripper") is not None:
-            cfg["gripper"] = Gripper.parse(cfg["gripper"])
         if cfg.get("sim") is not None:
             cfg["sim"] = Sim.parse(cfg["sim"])
         limits = cfg.get("joint_limits")
@@ -156,17 +127,12 @@ class Settings:
         if (len(names) != 6 or len(set(names)) != 6
                 or any(not isinstance(n, str) or not n for n in names)):
             raise ValueError("six unique joint_names are required")
-        if self.gripper is not None and self.gripper.joint_name in names:
-            raise ValueError("gripper.joint_name must differ from the arm joints")
         if self.transport not in {"sdk", "sim"}:
             raise ValueError("transport must be sdk or sim")
         if self.transport == "sdk" and not (isinstance(self.host, str) and self.host):
             raise ValueError("host is required for the sdk transport")
         if self.transport == "sim" and self.sim is None:
             raise ValueError("the sim transport requires a sim mapping")
-        if (self.transport == "sim" and self.sim.kinematics is None
-                and model_kinematics(self.expected_model) is None):
-            raise ValueError(f"no built-in kinematics for {self.expected_model}; set sim.kinematics")
         if type(self.port) is not int or not 0 < self.port < 65536:
             raise ValueError("port must be a TCP port number")
         if not isinstance(self.robot, str) or not self.robot.isidentifier():
@@ -176,6 +142,9 @@ class Settings:
         for label in ("expected_model", "base_frame", "topic_prefix"):
             if not isinstance(getattr(self, label), str) or not getattr(self, label):
                 raise ValueError(f"{label} must be a non-empty string")
+        if not (self.expected_model == "aubo_i10H"
+                or self.expected_model.startswith("aubo_i10H_")):
+            raise ValueError("expected_model must be an aubo_i10H variant")
         if not self.topic_prefix.startswith("/") or self.topic_prefix.endswith("/"):
             raise ValueError("topic_prefix must be an absolute ROS name without a trailing /")
         if self.cartesian_motion not in {"linear", "joint"}:

@@ -22,11 +22,11 @@ class FakeRobot:
         return types.SimpleNamespace(getRobotModeType=lambda: Enum("Running"),
                                      getJointPositions=lambda: (0.1,) * 6)
 
-    def getIoControl(self):
-        def set_do(index, value):
-            self.log.append(("setStandardDigitalOutput", index, value))
+    def getMotionControl(self):
+        def stop_joint(accel):
+            self.log.append(("stopJoint", accel))
             return 0
-        return types.SimpleNamespace(setStandardDigitalOutput=set_do)
+        return types.SimpleNamespace(stopJoint=stop_joint)
 
 
 class FakeRpc:
@@ -66,7 +66,7 @@ class FakeRpc:
         return FakeRobot(self.log)
 
     def getRuntimeMachine(self):
-        return types.SimpleNamespace(getStatus=lambda: Enum("Running"))
+        return types.SimpleNamespace(getStatus=lambda: Enum("Stopped"))
 
 
 class SdkClientTest(unittest.TestCase):
@@ -90,15 +90,17 @@ class SdkClientTest(unittest.TestCase):
     def test_reads_normalize_enums_and_tuples(self):
         c = self.client()
         self.assertEqual(c.call("RobotState.getRobotModeType"), "Running")
-        self.assertEqual(c.call("RuntimeMachine.getStatus"), "Running")
+        self.assertEqual(c.call("RuntimeMachine.getStatus"), "Stopped")
         self.assertEqual(c.call("RobotState.getJointPositions"), [0.1] * 6)
         self.assertIn(("timeout", 1000), FakeRpc.instances[0].log)
 
     def test_writes_need_motion_and_the_allowlist(self):
         with self.assertRaises(RpcError):
-            self.client().command("IoControl.setStandardDigitalOutput", [5, False])
+            self.client().command("MotionControl.stopJoint", [2.0])
         c = self.client(motion=True)
-        c.command("IoControl.setStandardDigitalOutput", [5, False])
+        c.command("MotionControl.stopJoint", [2.0])
+        with self.assertRaisesRegex(RpcError, "not permitted"):
+            c.call("IoControl.setStandardDigitalOutput", [5, False])
         with self.assertRaisesRegex(RpcError, "not permitted"):
             c.call("RobotManage.poweroff")
 

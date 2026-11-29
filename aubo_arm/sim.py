@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MulanPSL-2.0
-"""In-process stand-in for an AUBO controller, for offline rehearsal.
+"""In-process stand-in for an AUBO i10H controller, for offline rehearsal.
 
 It answers the same allowlisted calls as the SDK backend, so the whole
 Robonix chain (Atlas, primitive, skill, Executor) can run without the arm.
 Kinematics use modified-DH parameters; motion follows a smooth time profile
 (joint interpolation for ``moveJoint``, straight-line TCP for ``moveLine``)
-and stops instantly on ``stopJoint``/``stopLine``. It models no dynamics,
-collisions or gripper physics: a successful rehearsal says the software and
-the configured poses are consistent, not that the cell is safe.
+and stops instantly on ``stopJoint``/``stopLine``. It models no dynamics or
+collisions: a successful rehearsal says the software and the configured poses
+are consistent, not that the cell is safe.
 """
 
 from __future__ import annotations
@@ -20,44 +20,19 @@ from .backend import check_allowed
 from .kinematics import (interpolate_pose, matrix_pose, multiply, pose_matrix,
                          quaternion, rotation_angle, vector)
 
-# AUBO i5H calibration read from an i5H controller, with d1 fitted so that
-# forward kinematics of the i5H_B0 cell's measured joints reproduces its
-# measured TCP (residual under 0.5 mm).
-I5H_KINEMATICS = {
-    "a": (0.0, -0.00019999999494757503, 0.40896849998226387,
-          0.37558639999385923, -0.00018259999342262745, -0.0005275000003166497),
-    "alpha": (0.0, -1.570092956770912, 3.14322279359261, 3.1432716635805598,
-              -1.5705868867979174, 1.572347926851597),
-    "d": (0.09863, 0.12162379999679979, -0.00012379999679978937,
-          0.00012379999679978937, 0.10258079999679466, 0.094),
-    "theta": (math.pi, -math.pi / 2, 0.0, -math.pi / 2, 0.0, 0.0),
-}
 # AUBO i10H parameters as an i10H controller (ARCS 5.0) reports them, with d1
-# fitted the same way to a measured joints/TCP pair of an i10H cell (residual
-# 1.3 mm).
+# fitted to a measured joints/TCP pair of an i10H_B0 cell (residual 1.3 mm).
 I10H_KINEMATICS = {
     "a": (0.0, 0.0, 0.647, 0.6005, 0.0, 0.0),
     "alpha": (0.0, -math.pi / 2, math.pi, math.pi, -math.pi / 2, math.pi / 2),
     "d": (0.184, 0.2013, 0.0, 0.0, 0.1025, 0.116),
     "theta": (math.pi, -math.pi / 2, 0.0, -math.pi / 2, 0.0, 0.0),
 }
-# Keyed by model without its subtype: aubo_i5H_B0 and aubo_i5H share one.
-# Another model needs sim.kinematics, copied from the controller's
-# RobotConfig.getKinematicsParam (logged by the primitive at start).
-KINEMATICS = {"aubo_i5H": I5H_KINEMATICS, "aubo_i10H": I10H_KINEMATICS}
 
-
-def model_kinematics(model):
-    """Built-in parameters for a controller model string, or None."""
-    return KINEMATICS.get("_".join(model.split("_")[:2]))
-
-
-# The i5H_B0 cell's base joint sits at -3.40 rad, so the range is wider than
-# +/-180 degrees; +/-360 degrees matches the i-series specification.
+# +/-360 degrees matches the AUBO i10H joint specification.
 JOINT_LIMIT_RAD = math.radians(360.0)
-DIGITAL_OUTPUTS = 16
 # What a prepared real cell reports, so the payload and collision checks pass.
-SIM_PAYLOAD_KG = 1.0
+SIM_PAYLOAD_KG = 1.5
 SIM_COLLISION_LEVEL = 6
 ROTATION_SPEED_RAD_S = 0.5
 
@@ -163,15 +138,15 @@ def _smooth(u):
 
 
 class SimController:
-    """Simulated controller answering ``call``/``command`` like SdkClient."""
+    """Simulated i10H controller answering ``call``/``command`` like SdkClient."""
 
     def __init__(self, settings, clock=time.monotonic):
-        """Start at ``settings.sim.initial_joints`` with the gripper open."""
+        """Start at ``settings.sim.initial_joints``."""
         sim = settings.sim
         self.motion = settings.motion_enabled
         self._clock = clock
         self._lock = threading.RLock()
-        self._params = sim.kinematics or model_kinematics(settings.expected_model)
+        self._params = sim.kinematics or I10H_KINEMATICS
         self._tcp_offset = sim.tcp_offset
         self._model = settings.expected_model
         self._robot = settings.robot
@@ -179,13 +154,10 @@ class SimController:
         self._speeds = [0.0] * 6
         self._segment = None
         self._next_exec_id = 1
-        self._outputs = [False] * DIGITAL_OUTPUTS
-        if settings.gripper is not None:
-            self._outputs[settings.gripper.do_index] = settings.gripper.open_value
         self._handlers = {
             "getRobotNames": lambda: [self._robot],
             "SystemInfo.getControlSoftwareFullVersion": lambda: "robonix-sim",
-            "RuntimeMachine.getStatus": lambda: "Running",
+            "RuntimeMachine.getStatus": lambda: "Stopped",
             "RobotConfig.getRobotType": lambda: self._model,
             "RobotConfig.getJointMinPositions": lambda: [-JOINT_LIMIT_RAD] * 6,
             "RobotConfig.getJointMaxPositions": lambda: [JOINT_LIMIT_RAD] * 6,
@@ -200,9 +172,6 @@ class SimController:
             "RobotState.getTcpPose": lambda: list(self._tcp(self._joints)),
             "MotionControl.getExecId": lambda: -1 if self._segment is None else self._segment["id"],
             "MotionControl.getSpeedFraction": lambda: 1.0,
-            "IoControl.getStandardDigitalOutputNum": lambda: DIGITAL_OUTPUTS,
-            "IoControl.getStandardDigitalOutput": self._get_output,
-            "IoControl.setStandardDigitalOutput": self._set_output,
             "RobotAlgorithm.forwardKinematics": lambda q: [list(self._tcp(q)), 0],
             "RobotAlgorithm.inverseKinematics": self._inverse,
             "MotionControl.moveJoint": self._move_joint,
@@ -219,17 +188,6 @@ class SimController:
         """Controller-shaped IK reply: ``[joints, 0]`` or ``[seed, -1]``."""
         q = solve_ik(self._params, self._tcp_offset, seed, vector(pose, 6, "pose"))
         return [list(seed), -1] if q is None else [list(q), 0]
-
-    def _get_output(self, index):
-        """Read one standard digital output."""
-        return self._outputs[index]
-
-    def _set_output(self, index, value):
-        """Write one standard digital output; return the zero success code."""
-        if type(index) is not int or not 0 <= index < DIGITAL_OUTPUTS:
-            return -1
-        self._outputs[index] = bool(value)
-        return 0
 
     def _start(self, kind, target, duration):
         """Begin a motion segment toward ``target`` over ``duration`` seconds."""

@@ -113,25 +113,11 @@ class ArmTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disabled"):
             arm.command_pose(t[:3], quaternion(t[3:]))
         with self.assertRaisesRegex(ValueError, "disabled"):
-            arm.command_joints(["gripper"], [0.0])
+            arm.command_joints(NAMES, CELL_JOINTS)
 
-    def test_gripper_close_and_open(self):
-        self.arm.command_joints(["gripper"], [0.0])
-        self.assertFalse(self.arm.refresh().gripper_open)
-        self.arm.command_joints(["gripper"], [1.0])
-        self.assertTrue(self.arm.refresh().gripper_open)
-        self.assertEqual(self.writer.writes, ["IoControl.setStandardDigitalOutput"] * 2)
-
-    def test_gripper_refused_while_the_arm_moves(self):
-        self.raise_tcp(0.1)
-        self.clock.advance(0.3)
-        with self.assertRaises(ValueError):
-            self.arm.command_joints(["gripper"], [0.0])
-        self.assertTrue(self.arm.refresh().gripper_open)
-
-    def test_mixed_joint_and_gripper_command_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "six arm joints or only the gripper"):
-            self.arm.command_joints(NAMES[:3] + ["gripper"], [0, 0, 0, 0])
+    def test_partial_joint_command_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "all six arm joints"):
+            self.arm.command_joints(NAMES[:3], [0, 0, 0])
 
     def test_joint_command_moves_and_completes(self):
         target = [q + 0.03 for q in CELL_JOINTS]
@@ -188,7 +174,7 @@ class ArmTest(unittest.TestCase):
     def test_identity_mismatch_fails_connect(self):
         clock = Clock()
         sim = SimController(settings(), clock=clock)
-        arm = Arm(settings(expected_model="aubo_i10H"), sim, sim, clock=clock)
+        arm = Arm(settings(expected_model="aubo_i10H_B0"), sim, sim, clock=clock)
         with self.assertRaisesRegex(ValueError, "does not match"):
             arm.connect()
 
@@ -199,7 +185,6 @@ class ArmTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "TCP offset"):
             arm.connect()
 
-
     def test_command_waits_briefly_for_the_previous_motion(self):
         t = self.tcp()
         q = quaternion(t[3:])
@@ -208,12 +193,14 @@ class ArmTest(unittest.TestCase):
         self.assertEqual(self.writer.writes, ["MotionControl.moveLine"] * 2)
 
     def test_joint_path_leaving_the_workspace_is_refused(self):
-        # Both ends are above z = 0.050 but the interpolation dips to 0.048.
-        arm = self.make(workspace={"min": [-0.9, -0.2, 0.050], "max": [-0.2, 0.6, 0.5]})
-        target = list(CELL_JOINTS)
-        target[1] += 0.25
-        target[2] += 0.25
-        target[3] -= 0.5
+        # Rotating the shoulder from -1.80 to -1.32 sweeps y past -0.520 while
+        # both endpoints sit above y = -0.515.
+        start = list(CELL_JOINTS)
+        start[0] = -1.80
+        arm = self.make(sim={"initial_joints": start},
+                        workspace={"min": [-0.7, -0.515, 0.05], "max": [0.2, 0.0, 0.7]})
+        target = list(start)
+        target[0] = -1.32
         with self.assertRaisesRegex(ValueError, "sweep the TCP outside"):
             arm.command_joints(NAMES, target)
         self.assertEqual(self.writer.writes, [])
@@ -263,26 +250,27 @@ class ArmTest(unittest.TestCase):
 
     def test_low_payload_or_collision_level_refuses_motion(self):
         arm = self.make(min_payload_kg=2.0)
-        with self.assertRaisesRegex(ValueError, "payload is 1.0 kg"):
-            arm.command_joints(["gripper"], [0.0])
+        with self.assertRaisesRegex(ValueError, "payload is 1.5 kg"):
+            arm.command_joints(NAMES, [q + 0.02 for q in CELL_JOINTS])
         arm = self.make(min_collision_level=7)
         with self.assertRaisesRegex(ValueError, "collision level is 6"):
-            arm.command_joints(["gripper"], [0.0])
+            arm.command_joints(NAMES, [q + 0.02 for q in CELL_JOINTS])
         self.assertEqual(self.writer.writes, [])
-        self.make(min_payload_kg=0.5, min_collision_level=1).command_joints(["gripper"], [0.0])
-        self.assertEqual(self.writer.writes, ["IoControl.setStandardDigitalOutput"])
+        self.make(min_payload_kg=1.0, min_collision_level=1).command_joints(
+            NAMES, [q + 0.02 for q in CELL_JOINTS])
+        self.assertEqual(self.writer.writes, ["MotionControl.moveJoint"])
 
     def test_line_from_outside_the_workspace_is_refused(self):
-        arm = self.make(workspace={"min": [-0.9, -0.2, 0.06], "max": [-0.2, 0.6, 0.5]})
-        t = arm.refresh().tcp              # z = 0.052, below the box
+        arm = self.make(workspace={"min": [-0.7, -0.8, 0.42], "max": [0.2, 0.0, 0.7]})
+        t = arm.refresh().tcp              # z = 0.408, below the box
         with self.assertRaisesRegex(ValueError, "current TCP is outside"):
-            arm.command_pose([t[0], t[1], 0.1], quaternion(t[3:]))
+            arm.command_pose([t[0], t[1], 0.45], quaternion(t[3:]))
 
 
 class SettingsTest(unittest.TestCase):
     def test_unknown_keys_and_speed_caps_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "unknown config keys"):
-            settings(speeed=1)
+            settings(gripper={"joint_name": "gripper", "do_index": 5, "open_value": True})
         with self.assertRaisesRegex(ValueError, "linear_speed_m_s may not exceed"):
             settings(linear_speed_m_s=0.5)
         with self.assertRaisesRegex(ValueError, "workspace"):
